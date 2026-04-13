@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Choosing the Right Graph for Your AI Agent</title>
+<style>
+  body {
+    font-family: Georgia, serif;
+    font-size: 16px;
+    line-height: 1.7;
+    color: #000;
+    background: #fff;
+    max-width: 650px;
+    margin: 60px auto;
+    padding: 0 20px;
+  }
+  h1 { font-size: 1.4rem; font-weight: bold; margin: 0 0 4px 0; line-height: 1.3; }
+  h2 { font-size: 1rem; font-weight: bold; margin: 2.4rem 0 0.4rem 0; }
+  h3 { font-size: 1rem; font-weight: bold; margin: 1.6rem 0 0.2rem 0; font-style: italic; }
+  p  { margin: 0.6rem 0; }
+  a  { color: #00f; }
+  hr { border: none; border-top: 1px solid #ddd; margin: 2rem 0; }
+  .byline { font-size: 0.85rem; color: #555; margin-bottom: 2rem; }
+  code {
+    font-family: 'Courier New', monospace;
+    font-size: 0.88rem;
+    background: #f5f5f5;
+    padding: 1px 4px;
+  }
+  pre {
+    font-family: 'Courier New', monospace;
+    font-size: 0.82rem;
+    background: #f5f5f5;
+    border-left: 3px solid #ccc;
+    padding: 12px 16px;
+    overflow-x: auto;
+    line-height: 1.6;
+    margin: 1rem 0;
+  }
+  blockquote {
+    border-left: 3px solid #ccc;
+    margin: 1rem 0;
+    padding: 0 0 0 16px;
+    color: #444;
+    font-style: italic;
+  }
+  table { border-collapse: collapse; width: 100%; font-size: 0.88rem; margin: 1rem 0; }
+  th { border-bottom: 2px solid #000; text-align: left; padding: 4px 10px 4px 0; font-weight: bold; }
+  td { border-bottom: 1px solid #ddd; padding: 5px 10px 5px 0; vertical-align: top; }
+  ul, ol { margin: 0.5rem 0; padding-left: 1.4rem; }
+  li { margin: 0.2rem 0; }
+</style>
+</head>
+<body>
+
+<h1>Choosing the Right Graph for Your AI Agent</h1>
+<div class="byline">2025 &nbsp;&middot;&nbsp; Causal AI, Knowledge Graphs, RAG</div>
+
+<p>
+There is a lot of confusion about graph-based AI systems. Knowledge graphs, GraphRAG, vector stores &mdash; people use these terms interchangeably, but they answer fundamentally different questions. This post tries to be precise about what each one does, when to use each, and how they combine in a real diagnostic agent built on top of Pearl's causal ladder.
+</p>
+
+<p>
+The running example is a fleet diagnostic system. The input is structured scan data from vehicles &mdash; each file contains ECU (electronic control unit) fault states and DTC (diagnostic trouble code) codes. The goal is to answer: <em>which ECU is the root cause of this fault cluster, and what should the technician fix first?</em>
+</p>
+
+<hr>
+
+<h2>1. The three graph approaches</h2>
+
+<p>Before getting into the pipeline, it helps to be precise about what these three things actually are.</p>
+
+<h3>Vector RAG</h3>
+<p>
+Take every document you have. Chop it into roughly 500-token chunks. Run each chunk through an embedding model to get a dense vector. Store all vectors in a vector database. At query time, embed the question with the same model, find the top-k chunks by cosine similarity, and paste them into the LLM prompt as context.
+</p>
+<p>
+What it answers: <em>which passages of text sound most like this question?</em> It is purely semantic similarity. There is no structure, no links between chunks, no concept of cause and effect. If you ask "why did ECU A fail?" it will retrieve passages that mention ECU A &mdash; but it has no mechanism for reasoning about causation.
+</p>
+
+<h3>GraphRAG</h3>
+<p>
+GraphRAG runs an LLM over each document chunk and asks it to extract entities (people, organisations, products, concepts) and relations between them. Those entities and relations become nodes and edges in a graph database. It then runs community detection (typically the Leiden algorithm) to find clusters of densely connected entities and generates a summary paragraph for each cluster.
+</p>
+<p>
+At query time it can do two things plain vector search cannot: traverse the graph ("give me everything two hops from entity X") and answer global questions using the community summaries ("what are the main themes across all 500 documents?").
+</p>
+<p>
+What it answers: <em>how is A connected to B?</em> It knows that A is related to B because an LLM said so when reading text. It does not know whether A <em>causes</em> B.
+</p>
+
+<h3>Deterministic Knowledge Graph</h3>
+<p>
+A KG built by pure code from structured input &mdash; no LLM, no embedding model. The input files have a fixed schema. Each field maps to a node attribute through a lookup table. The same input always produces the exact same graph.
+</p>
+
+<blockquote>
+Vector RAG answers &ldquo;A sounds like B.&rdquo; GraphRAG answers &ldquo;A is connected to B.&rdquo; A deterministic KG with causal discovery answers &ldquo;A causes B.&rdquo;
+</blockquote>
+
+<p>
+The reason to use a deterministic KG over GraphRAG when the input is already structured: there is nothing to discover or infer. Every field has a fixed name and a fixed meaning. Using an LLM to extract structure from already-structured data adds cost, latency, and non-determinism with no benefit.
+</p>
+
+<hr>
+
+<h2>2. Pearl's causal ladder and the pipeline</h2>
+
+<p>
+Pearl's ladder of causation has three rungs. Each rung answers a harder question than the one below.
+</p>
+
+<ul>
+  <li><strong>Rung 1 &mdash; Observation:</strong> What do we see? What co-occurs? Traditional dashboards and scan tools live here. The Knowledge Graph lives here.</li>
+  <li><strong>Rung 2 &mdash; Intervention:</strong> What happens if I act? If I force ECU X to OK, what changes downstream? This requires a causal model. PC, GES, and FCI live here.</li>
+  <li><strong>Rung 3 &mdash; Counterfactual:</strong> What would have happened under a different scenario? The What-If engine lives here.</li>
+</ul>
+
+<p>The pipeline is these three rungs executed in sequence, with an LLM agent sitting on top of all three.</p>
+
+<pre>XML scan files
+  &rarr; parse_xml()           # tag lookup, no model
+  &rarr; build_kg()            # Vehicle &rarr; ECU &rarr; DTC  [Rung 1]
+  &rarr; build_matrix()        # vehicles &times; ECU fault flags
+  &rarr; run_pc / run_ges / run_fci()   # causal discovery  [Rung 2]
+  &rarr; what_if()             # do-calculus simulation  [Rung 3]
+  &rarr; build_agent_context() &rarr; LLM  [Agent]</pre>
+
+<p>
+Three important things: the KG (<code>nx.DiGraph</code>), the feature matrix (<code>numpy</code> array), and the causal graph (list of edge dicts) are three separate Python objects that share no pointers. <code>build_agent_context()</code> is a string serialiser that reads all three and flattens them into one text block. The causal algorithms never touch the <code>nx.DiGraph</code> &mdash; they operate on the raw numpy matrix.
+</p>
+
+<hr>
+
+<h2>3. Building the Knowledge Graph deterministically</h2>
+
+<p>Every decision in <code>build_kg()</code> is a rule, not a prediction.</p>
+
+<ul>
+  <li><code>root.find("TagName")</code> &mdash; exact XPath match. Either the tag exists or it does not.</li>
+  <li><code>nm.split(" - ")</code> &mdash; string split on a fixed delimiter baked into the file format.</li>
+  <li><code>STATUS_MAP.get(raw_st, "unknown")</code> &mdash; a four-entry Python dict mapping four status strings to four values.</li>
+  <li><code>f"DTC::{hex}::{type}"</code> &mdash; string concatenation to produce a node ID.</li>
+</ul>
+
+<p>
+The shared DTC node is the most important design decision. Node IDs are Python dict keys in <code>nx.DiGraph</code>. If 30 vehicles all produce the same DTC code on the same ECU, they all produce the same string. <code>G.has_node(did)</code> is a dict lookup; NetworkX reuses the existing node and adds a new incoming edge. That shared node is what makes fleet-level co-occurrence visible to the causal algorithms downstream.
+</p>
+
+<hr>
+
+<h2>4. Causal discovery: PC, GES, FCI</h2>
+
+<p>
+The feature matrix is a binary array of shape (n_vehicles, n_ecus) where entry (i, j) = 1 if vehicle i had ECU j in fault state. Causal discovery runs on this matrix to find which ECUs causally drive other ECUs to fault.
+</p>
+
+<h3>PC algorithm</h3>
+<p>
+PC starts with every ECU connected to every other ECU and deletes edges where it finds conditional independence.
+</p>
+<ol>
+  <li>For each pair (A, B): compute Pearson correlation. Fisher-Z converts it to a Z-score. If |Z| &lt; 1.96, delete the edge.</li>
+  <li>For each surviving pair (A, B) and each other ECU C: regress both A and B onto C, test the residual correlation. If the residual correlation vanishes, C explains the link &mdash; delete edge A&mdash;B.</li>
+  <li>Apply v-structure and Meek orientation rules to what remains.</li>
+</ol>
+
+<p>
+The key insight: if two ECUs look correlated in raw data, but that correlation disappears once you condition on a third ECU (the gateway), it means the gateway explains the co-occurrence. The direct edge between the first two gets deleted. They are not directly related &mdash; they are both downstream of the gateway.
+</p>
+
+<pre>def run_pc(mat, cols, alpha):
+    cg = pc_algo(mat, alpha=alpha,
+                 indep_test="fisherz",
+                 stable=True)
+
+    adj = cg.G.graph   # k&times;k adjacency matrix
+    # adj[i,j] = 1  &rarr; arrowhead at j
+    # adj[i,j] = -1 &rarr; tail at j
+
+    # return surviving pairs; direction comes from GES
+    return {(min(i,j), max(i,j))
+            for i in range(k) for j in range(i+1,k)
+            if adj[i,j] != 0 or adj[j,i] != 0}</pre>
+
+<p>
+Direction is discarded from PC's output intentionally. PC validates which edges exist. GES (Greedy Equivalence Search) scores graph shapes by BIC and provides oriented edges. Confidence assignment: PC &cap; GES on the same directed edge = <strong>HIGH</strong>. GES only = <strong>MEDIUM</strong>. FCI bidirected A &harr; B = <strong>CONFOUNDER</strong> &mdash; a hidden variable (broken CAN segment, shared power rail) is driving both simultaneously.
+</p>
+
+<h3>Statistical validity by fleet size</h3>
+<table>
+  <thead>
+    <tr><th>Fleet size</th><th>What you get</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>1&ndash;4 vehicles</td><td>No statistical edges. Use domain knowledge and DTC patterns only.</td></tr>
+    <tr><td>5&ndash;9 vehicles</td><td>Early edges appear. Treat as hypotheses, not conclusions.</td></tr>
+    <tr><td>10&ndash;19 vehicles</td><td>MEDIUM confidence edges are useful. HIGH edges are reliable.</td></tr>
+    <tr><td>20&ndash;49 vehicles</td><td>HIGH confidence edges are statistically robust at &alpha; = 0.05.</td></tr>
+    <tr><td>50+ vehicles</td><td>Full fleet analysis. Results comparable to clinical-grade evidence.</td></tr>
+  </tbody>
+</table>
+
+<hr>
+
+<h2>5. The What-If engine: do-calculus</h2>
+
+<p>
+Once you have a causal graph, you can simulate repair. The question is not "when ECU X is OK, what do we observe?" &mdash; that is still correlation. The question is "if I <em>force</em> ECU X to OK, what happens?" Pearl's do-calculus answers this through graph mutilation.
+</p>
+
+<p><code>what_if()</code> does three things in sequence.</p>
+
+<p>
+<strong>Mutilate.</strong> When building the parent map from the causal graph, skip any edge pointing into the target node. The repaired ECU no longer has causes in the graph &mdash; it is set externally. This is the implementation of do(ECU_X = 0): cutting incoming edges so that the node's value is no longer determined by the system.
+</p>
+
+<p>
+<strong>Learn.</strong> For each downstream ECU, fit OLS regression on the original fleet data: <code>fault_rate(child) = &beta;&sub;0 + &beta;&sub;1&middot;parent&sub;1 + &beta;&sub;2&middot;parent&sub;2 + &hellip;</code> This is done on unmodified observed data. You are learning real-world relationship strengths before the intervention.
+</p>
+
+<p>
+<strong>Propagate.</strong> Walk nodes in topological order. For each ECU, apply the learned &beta; weights but feed in the intervened parent values. If the gateway is forced to 0, every ECU that depends on it gets a new predicted fault rate.
+</p>
+
+<pre>res[node] = float(val)           # force target to OK
+
+for nd in topo_order:
+    pars = parent_map.get(nd, [])
+    X    = df[pars].values        # original parent values
+    y    = df[nd].values          # original child values
+    beta = lstsq([1, X], y)       # learn weights from fleet data
+
+    Xn      = res[pars].values    # intervened parent values
+    res[nd] = clip(Xn @ beta, 0, 1)
+
+delta = res.mean() - baseline    # &Delta; fault rate per ECU</pre>
+
+<p>
+Reading the output: a large negative delta means the target ECU was genuinely causing that downstream fault &mdash; fixing it collapses the fault chain. A near-zero delta means the downstream ECU has its own independent root cause that repairing the target will not fix.
+</p>
+
+<blockquote>
+OLS alone on observational data produces correlations, not causes. What makes this interventional is the causal structure: which parents are allowed in each ECU's regression comes from PC/GES/FCI. OLS only learns the strength. The structure determines validity.
+</blockquote>
+
+<hr>
+
+<h2>6. The agent: context injection, not retrieval</h2>
+
+<p>
+The agent does not retrieve at query time. All three structures &mdash; KG facts, causal edges, FCI confounders &mdash; are serialised into a flat text string and prepended to the system prompt on every call. The LLM receives the complete fleet state and reasons over it directly.
+</p>
+
+<p>
+This differs from GraphRAG-style retrieval, where you embed the query, find the relevant subgraph, and inject only that. The full-dump approach works here because the fleet fits in the context window. The advantage: the agent can reason over the causal graph structure. A causal edge is not retrievable by cosine similarity; it must be present in full for the agent to traverse the reasoning chain.
+</p>
+
+<p>
+The system prompt encodes three things on top of the fleet context: Pearl's three-rung reasoning framework (the agent is instructed to always reason at Rung 2 or 3, never stop at Rung 1), physical bus architecture of the target platform (which ECU addresses sit on which segment, what U-code vs P-code distributions imply structurally), and a fixed answer structure (fault pattern &rarr; causal interpretation &rarr; root cause verdict &rarr; repair order &rarr; do-not-touch list &rarr; data confidence statement).
+</p>
+
+<p>
+<strong>Scale limit.</strong> Context injection works until the system prompt overflows the context window, roughly 200 vehicles at current sizes. Beyond that, the natural migration is query-time graph traversal: retrieve only the causal subgraph touching the queried vehicle, plus its DTC details. The causal graph itself stays; only the retrieval mechanism changes.
+</p>
+
+<hr>
+
+<h2>Summary</h2>
+
+<table>
+  <thead>
+    <tr><th></th><th>Deterministic KG</th><th>GraphRAG</th><th>Vector RAG</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Input type</td><td>Structured, fixed schema</td><td>Unstructured text</td><td>Unstructured text</td></tr>
+    <tr><td>Built by</td><td>Deterministic code</td><td>LLM extraction</td><td>Embedding model</td></tr>
+    <tr><td>Answers</td><td>Why / root cause</td><td>What is connected</td><td>What is similar</td></tr>
+    <tr><td>Retrieval</td><td>Full context dump</td><td>Graph traversal</td><td>Cosine similarity</td></tr>
+    <tr><td>Causal reasoning</td><td>Yes (PC / GES / FCI)</td><td>No</td><td>No</td></tr>
+  </tbody>
+</table>
+
+<p>
+For a mature system, combine all three: causal graph for root cause reasoning, GraphRAG over service manuals for repair guidance, vector search over fault code description libraries for lookup. Each one does what it is actually suited for.
+</p>
+
+<hr>
+<p style="font-size:0.85rem;color:#888;">
+  Pearl, J. (2009). <em>Causality</em>. Cambridge University Press. &nbsp;&middot;&nbsp;
+  Spirtes, Glymour, Scheines (2000). <em>Causation, Prediction, and Search</em>. MIT Press. &nbsp;&middot;&nbsp;
+  <a href="https://github.com/py-why/causal-learn">causal-learn</a>.
+</p>
+
+</body>
+</html>
