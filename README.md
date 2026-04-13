@@ -1,3 +1,4 @@
+Access - https://chandinik1.github.io/Agent-graph-paradigms/
 # Choosing the Right Graph for Your AI Agent
 
 A technical writeup on three graph approaches for AI agents — deterministic Knowledge Graphs, GraphRAG, and Vector RAG — and how they combine in a causal diagnostic system built on Pearl's Ladder of Causation.
@@ -31,13 +32,3 @@ The choice of graph technique depends entirely on the nature of your input and t
 - Pearl, J. (2009). *Causality*. Cambridge University Press.
 - Spirtes, P., Glymour, C., Scheines, R. (2000). *Causation, Prediction, and Search*. MIT Press.
 - [causal-learn](https://github.com/py-why/causal-learn)
-
-## Publishing
-
-This is a single `index.html` file with no dependencies, no build step, and no framework.
-
-To publish on GitHub Pages:
-1. Create a repository named `yourusername.github.io`
-2. Upload `index.html` to the root
-3. Go to Settings → Pages → Source: Deploy from branch → main → / (root) → Save
-4. Live at `https://yourusername.github.io` within ~60 seconds
