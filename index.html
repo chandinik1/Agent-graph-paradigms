@@ -17,7 +17,7 @@
   }
   h1 { font-size: 1.4rem; font-weight: bold; margin: 0 0 4px 0; line-height: 1.3; }
   h2 { font-size: 1rem; font-weight: bold; margin: 2.4rem 0 0.4rem 0; }
-  h3 { font-size: 1rem; font-weight: bold; margin: 1.6rem 0 0.2rem 0; font-style: italic; }
+  h3 { font-size: 1rem; font-weight: bold; font-style: italic; margin: 1.6rem 0 0.2rem 0; }
   p  { margin: 0.6rem 0; }
   a  { color: #00f; }
   hr { border: none; border-top: 1px solid #ddd; margin: 2rem 0; }
@@ -90,17 +90,17 @@ At query time it can do two things plain vector search cannot: traverse the grap
 What it answers: <em>how is A connected to B?</em> It knows that A is related to B because an LLM said so when reading text. It does not know whether A <em>causes</em> B.
 </p>
 
-<h3>Deterministic Knowledge Graph</h3>
+<h3>Causal Graph</h3>
 <p>
-A KG built by pure code from structured input &mdash; no LLM, no embedding model. The input files have a fixed schema. Each field maps to a node attribute through a lookup table. The same input always produces the exact same graph.
+A causal graph is built by statistical algorithms running on observed data. Unlike GraphRAG, no LLM is involved in constructing it. Unlike a vector index, it does not measure similarity. It discovers directed relationships &mdash; which variables causally drive which other variables &mdash; by testing conditional independence across many observations.
 </p>
 
 <blockquote>
-Vector RAG answers &ldquo;A sounds like B.&rdquo; GraphRAG answers &ldquo;A is connected to B.&rdquo; A deterministic KG with causal discovery answers &ldquo;A causes B.&rdquo;
+Vector RAG answers &ldquo;A sounds like B.&rdquo; GraphRAG answers &ldquo;A is connected to B.&rdquo; A causal graph answers &ldquo;A causes B.&rdquo;
 </blockquote>
 
 <p>
-The reason to use a deterministic KG over GraphRAG when the input is already structured: there is nothing to discover or infer. Every field has a fixed name and a fixed meaning. Using an LLM to extract structure from already-structured data adds cost, latency, and non-determinism with no benefit.
+This distinction matters for diagnostic agents. Knowing that two ECUs are correlated, or that they appear together in the same document, is not enough to decide which one to fix first. You need direction. Causal discovery provides that direction from the data itself, without requiring anyone to encode it as rules in advance.
 </p>
 
 <hr>
@@ -112,40 +112,43 @@ Pearl's ladder of causation has three rungs. Each rung answers a harder question
 </p>
 
 <ul>
-  <li><strong>Rung 1 &mdash; Observation:</strong> What do we see? What co-occurs? Traditional dashboards and scan tools live here. The Knowledge Graph lives here.</li>
-  <li><strong>Rung 2 &mdash; Intervention:</strong> What happens if I act? If I force ECU X to OK, what changes downstream? This requires a causal model. PC, GES, and FCI live here.</li>
-  <li><strong>Rung 3 &mdash; Counterfactual:</strong> What would have happened under a different scenario? The What-If engine lives here.</li>
+  <li><strong>Rung 1 &mdash; Observation:</strong> What do we see? What co-occurs? Traditional dashboards and scan tools live here. Raw fault data and co-occurrence counts live here.</li>
+  <li><strong>Rung 2 &mdash; Intervention:</strong> What happens if I act? If I force ECU X to OK, what changes downstream? This requires a causal model, not just observed correlations. PC, GES, and FCI live here.</li>
+  <li><strong>Rung 3 &mdash; Counterfactual:</strong> What would have happened under a different scenario? If the gateway had not faulted, would the motor controller still show DTCs? The What-If engine lives here.</li>
 </ul>
 
 <p>The pipeline is these three rungs executed in sequence, with an LLM agent sitting on top of all three.</p>
 
 <pre>XML scan files
-  &rarr; parse_xml()           # tag lookup, no model
-  &rarr; build_kg()            # Vehicle &rarr; ECU &rarr; DTC  [Rung 1]
-  &rarr; build_matrix()        # vehicles &times; ECU fault flags
-  &rarr; run_pc / run_ges / run_fci()   # causal discovery  [Rung 2]
-  &rarr; what_if()             # do-calculus simulation  [Rung 3]
-  &rarr; build_agent_context() &rarr; LLM  [Agent]</pre>
+  &rarr; parse_xml()                   # tag lookup, no model
+  &rarr; build_matrix()               # vehicles &times; ECU fault flags  [Rung 1 input]
+  &rarr; run_pc / run_ges / run_fci() # causal discovery               [Rung 2]
+  &rarr; build_consensus()            # HIGH / MEDIUM / CONFOUNDER edges
+  &rarr; what_if()                    # do-calculus simulation          [Rung 3]
+  &rarr; build_agent_context() &rarr; LLM  # causal graph + per-vehicle facts</pre>
 
 <p>
-Three important things: the KG (<code>nx.DiGraph</code>), the feature matrix (<code>numpy</code> array), and the causal graph (list of edge dicts) are three separate Python objects that share no pointers. <code>build_agent_context()</code> is a string serialiser that reads all three and flattens them into one text block. The causal algorithms never touch the <code>nx.DiGraph</code> &mdash; they operate on the raw numpy matrix.
+The feature matrix, the causal graph (list of edge dicts from <code>build_consensus()</code>), and the per-vehicle fault summaries are three separate objects. <code>build_agent_context()</code> is a string serialiser that reads all three and flattens them into one text block injected into the system prompt. The causal algorithms operate entirely on the raw numpy matrix &mdash; no graph traversal, no embedding lookup.
+</p>
+
+<p>
+A note on the Knowledge Graph: the system also maintains an <code>nx.DiGraph</code> of Vehicle &rarr; ECU &rarr; DTC nodes for UI visualisation and to provide per-vehicle DTC details to the agent. It is not part of the causal reasoning chain. The causal algorithms read fault flags directly from the feature matrix, not from the graph.
 </p>
 
 <hr>
 
-<h2>3. Building the Knowledge Graph deterministically</h2>
-
-<p>Every decision in <code>build_kg()</code> is a rule, not a prediction.</p>
-
-<ul>
-  <li><code>root.find("TagName")</code> &mdash; exact XPath match. Either the tag exists or it does not.</li>
-  <li><code>nm.split(" - ")</code> &mdash; string split on a fixed delimiter baked into the file format.</li>
-  <li><code>STATUS_MAP.get(raw_st, "unknown")</code> &mdash; a four-entry Python dict mapping four status strings to four values.</li>
-  <li><code>f"DTC::{hex}::{type}"</code> &mdash; string concatenation to produce a node ID.</li>
-</ul>
+<h2>3. From raw scans to the causal graph</h2>
 
 <p>
-The shared DTC node is the most important design decision. Node IDs are Python dict keys in <code>nx.DiGraph</code>. If 30 vehicles all produce the same DTC code on the same ECU, they all produce the same string. <code>G.has_node(did)</code> is a dict lookup; NetworkX reuses the existing node and adds a new incoming edge. That shared node is what makes fleet-level co-occurrence visible to the causal algorithms downstream.
+The input to causal discovery is a binary feature matrix of shape (n_vehicles, n_ecus). Entry (i,&nbsp;j)&nbsp;=&nbsp;1 if vehicle i had ECU j in fault state, 0 otherwise. This is constructed directly from the structured scan files &mdash; one row per vehicle, one column per ECU code, one lookup against the gateway status field per file. No model, no embedding.
+</p>
+
+<p>
+The choice of binary flags over continuous fault counts is deliberate. The question being asked is structural: does ECU A causally influence whether ECU B faults at all? Binary variables also satisfy the assumptions of the Fisher-Z test used by PC and the chi-squared test used by FCI more cleanly than counts would.
+</p>
+
+<p>
+Everything downstream &mdash; PC, GES, FCI, the What-If engine, the agent's causal reasoning &mdash; operates on this matrix. The causal graph that emerges from it is the analytical core of the system.
 </p>
 
 <hr>
@@ -153,7 +156,7 @@ The shared DTC node is the most important design decision. Node IDs are Python d
 <h2>4. Causal discovery: PC, GES, FCI</h2>
 
 <p>
-The feature matrix is a binary array of shape (n_vehicles, n_ecus) where entry (i, j) = 1 if vehicle i had ECU j in fault state. Causal discovery runs on this matrix to find which ECUs causally drive other ECUs to fault.
+Causal discovery runs on the feature matrix to find which ECUs causally drive other ECUs to fault. Three algorithms run in sequence and their outputs are combined into a consensus graph.
 </p>
 
 <h3>PC algorithm</h3>
@@ -161,8 +164,8 @@ The feature matrix is a binary array of shape (n_vehicles, n_ecus) where entry (
 PC starts with every ECU connected to every other ECU and deletes edges where it finds conditional independence.
 </p>
 <ol>
-  <li>For each pair (A, B): compute Pearson correlation. Fisher-Z converts it to a Z-score. If |Z| &lt; 1.96, delete the edge.</li>
-  <li>For each surviving pair (A, B) and each other ECU C: regress both A and B onto C, test the residual correlation. If the residual correlation vanishes, C explains the link &mdash; delete edge A&mdash;B.</li>
+  <li>For each pair (A, B): compute Pearson correlation. Fisher-Z converts it to a Z-score. If |Z| &lt; 1.96, delete the edge &mdash; the pair is statistically independent at &alpha;&nbsp;=&nbsp;0.05.</li>
+  <li>For each surviving pair (A, B) and each other ECU C: regress both A and B onto C, test the residual correlation. If it vanishes, C explains the link &mdash; delete edge A&mdash;B.</li>
   <li>Apply v-structure and Meek orientation rules to what remains.</li>
 </ol>
 
@@ -185,7 +188,11 @@ The key insight: if two ECUs look correlated in raw data, but that correlation d
             if adj[i,j] != 0 or adj[j,i] != 0}</pre>
 
 <p>
-Direction is discarded from PC's output intentionally. PC validates which edges exist. GES (Greedy Equivalence Search) scores graph shapes by BIC and provides oriented edges. Confidence assignment: PC &cap; GES on the same directed edge = <strong>HIGH</strong>. GES only = <strong>MEDIUM</strong>. FCI bidirected A &harr; B = <strong>CONFOUNDER</strong> &mdash; a hidden variable (broken CAN segment, shared power rail) is driving both simultaneously.
+Direction is discarded from PC's output intentionally. PC's role is to validate which edges exist. GES (Greedy Equivalence Search) approaches the same problem from a different angle &mdash; it scores graph shapes by BIC, greedily adding and removing edges to maximise the score, and produces oriented edges directly. FCI extends PC by allowing hidden variables: a bidirected edge A&nbsp;&harr;&nbsp;B means a latent common cause is driving both ECUs simultaneously, such as a broken CAN segment or a shared power rail that does not appear as a measured variable.
+</p>
+
+<p>
+Confidence assignment from the consensus: where PC and GES independently agree on the same directed edge = <strong>HIGH</strong>. GES only = <strong>MEDIUM</strong>. FCI bidirected = <strong>CONFOUNDER</strong>. The repair implication differs for each: a HIGH edge points to a genuine causal path worth intervening on; a CONFOUNDER edge means neither ECU should be replaced until the hidden upstream cause is found.
 </p>
 
 <h3>Statistical validity by fleet size</h3>
@@ -213,11 +220,11 @@ Once you have a causal graph, you can simulate repair. The question is not "when
 <p><code>what_if()</code> does three things in sequence.</p>
 
 <p>
-<strong>Mutilate.</strong> When building the parent map from the causal graph, skip any edge pointing into the target node. The repaired ECU no longer has causes in the graph &mdash; it is set externally. This is the implementation of do(ECU_X = 0): cutting incoming edges so that the node's value is no longer determined by the system.
+<strong>Mutilate.</strong> When building the parent map from the causal graph, skip any edge pointing into the target node. The repaired ECU no longer has causes in the graph &mdash; it is set externally. This is the implementation of do(ECU_X&nbsp;=&nbsp;0): cutting incoming edges so that the node's value is no longer determined by the system.
 </p>
 
 <p>
-<strong>Learn.</strong> For each downstream ECU, fit OLS regression on the original fleet data: <code>fault_rate(child) = &beta;&sub;0 + &beta;&sub;1&middot;parent&sub;1 + &beta;&sub;2&middot;parent&sub;2 + &hellip;</code> This is done on unmodified observed data. You are learning real-world relationship strengths before the intervention.
+<strong>Learn.</strong> For each downstream ECU, fit OLS regression on the original fleet data: <code>fault_rate(child) = &beta;&#8320; + &beta;&#8321;&middot;parent&#8321; + &beta;&#8322;&middot;parent&#8322; + &hellip;</code> This is done on unmodified observed data. You are learning real-world relationship strengths before the intervention.
 </p>
 
 <p>
@@ -238,7 +245,7 @@ for nd in topo_order:
 delta = res.mean() - baseline    # &Delta; fault rate per ECU</pre>
 
 <p>
-Reading the output: a large negative delta means the target ECU was genuinely causing that downstream fault &mdash; fixing it collapses the fault chain. A near-zero delta means the downstream ECU has its own independent root cause that repairing the target will not fix.
+Reading the output: a large negative delta means the target ECU was genuinely causing that downstream fault &mdash; fixing it collapses the fault chain. A near-zero delta means the downstream ECU has its own independent root cause that repairing the target will not fix. The repair sequence should address the largest-delta ECU first.
 </p>
 
 <blockquote>
@@ -250,7 +257,7 @@ OLS alone on observational data produces correlations, not causes. What makes th
 <h2>6. The agent: context injection, not retrieval</h2>
 
 <p>
-The agent does not retrieve at query time. All three structures &mdash; KG facts, causal edges, FCI confounders &mdash; are serialised into a flat text string and prepended to the system prompt on every call. The LLM receives the complete fleet state and reasons over it directly.
+The agent does not retrieve at query time. The causal graph, the per-vehicle fault summaries, and the FCI confounder edges are serialised into a flat text string and prepended to the system prompt on every call. The LLM receives the complete fleet state and reasons over it directly.
 </p>
 
 <p>
@@ -271,14 +278,14 @@ The system prompt encodes three things on top of the fleet context: Pearl's thre
 
 <table>
   <thead>
-    <tr><th></th><th>Deterministic KG</th><th>GraphRAG</th><th>Vector RAG</th></tr>
+    <tr><th></th><th>Causal Graph</th><th>GraphRAG</th><th>Vector RAG</th></tr>
   </thead>
   <tbody>
-    <tr><td>Input type</td><td>Structured, fixed schema</td><td>Unstructured text</td><td>Unstructured text</td></tr>
-    <tr><td>Built by</td><td>Deterministic code</td><td>LLM extraction</td><td>Embedding model</td></tr>
+    <tr><td>Input type</td><td>Structured telemetry</td><td>Unstructured text</td><td>Unstructured text</td></tr>
+    <tr><td>Built by</td><td>Statistical algorithms (PC / GES / FCI)</td><td>LLM extraction</td><td>Embedding model</td></tr>
     <tr><td>Answers</td><td>Why / root cause</td><td>What is connected</td><td>What is similar</td></tr>
     <tr><td>Retrieval</td><td>Full context dump</td><td>Graph traversal</td><td>Cosine similarity</td></tr>
-    <tr><td>Causal reasoning</td><td>Yes (PC / GES / FCI)</td><td>No</td><td>No</td></tr>
+    <tr><td>Causal reasoning</td><td>Yes</td><td>No</td><td>No</td></tr>
   </tbody>
 </table>
 
